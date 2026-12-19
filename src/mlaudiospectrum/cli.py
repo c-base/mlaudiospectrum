@@ -2,13 +2,13 @@
 
 import argparse
 import logging
-import math
 import time
 from contextlib import ExitStack, closing
 
 from .audio import Demo, Microphone, sounddevice
-from .display import BLACK, Output, levels, render
+from .display import BLACK, Output
 from .mixer import Mixer
+from .visuals import MODES, PALETTES, Visualizer
 
 
 def options(default_source, argv):
@@ -21,6 +21,19 @@ def options(default_source, argv):
     parser.add_argument("--dry-run", action="store_true", help="skip wall output")
     parser.add_argument("--frames", type=int, help="exit after N display ticks")
     parser.add_argument("--fps", type=int, default=20)
+    parser.add_argument("--mode", choices=MODES, default="classic")
+    parser.add_argument("--palette", choices=PALETTES, default="classic")
+    parser.add_argument("--peaks", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--auto-gain", action="store_true", help="adapt gain above the noise floor"
+    )
+    parser.add_argument(
+        "--calibrate",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="measure quiet input at startup",
+    )
     parser.add_argument("--gain", type=float, default=0, help="input trim in dB")
     parser.add_argument("--floor", type=float, default=-60, help="display floor in dB")
     parser.add_argument("--device", help="microphone index or name")
@@ -33,6 +46,8 @@ def options(default_source, argv):
     parser.add_argument("--mixer-port", type=int, default=10023)
     parser.add_argument("--listen-port", type=int, default=10042)
     args = parser.parse_args(argv)
+    if not 0 <= args.calibrate <= 60:
+        parser.error("calibration duration must be 0..60 seconds")
     if args.source == "x32" and not args.mixer and not args.list_devices:
         parser.error("--source x32 requires --mixer HOST")
     if not 1 <= args.fps <= 60 or (args.frames is not None and args.frames < 1):
@@ -68,18 +83,13 @@ def run(args):
             else stack.enter_context(closing(Output(args.host, args.port)))
         )
         tick = time.monotonic()
-        last = -math.inf
-        frame = BLACK
+        visual = Visualizer(args)
         count = 0
         try:
             while args.frames is None or count < args.frames:
                 now = time.monotonic()
                 bands = source.read(now)
-                if bands is not None:
-                    last = now
-                    frame = render(levels(bands, args.floor, args.gain))
-                if now - last > 0.3:
-                    frame = BLACK
+                frame = visual.frame(bands, now)
                 if output:
                     output.send(frame)
                 count += 1
