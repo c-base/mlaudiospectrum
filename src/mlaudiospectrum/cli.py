@@ -5,16 +5,18 @@ import logging
 import time
 from contextlib import ExitStack, closing
 
-from .audio import Demo, Microphone, sounddevice
+from .audio import sounddevice
+from .control import Panel
 from .display import BLACK, Output
-from .mixer import Mixer
-from .visuals import MODES, PALETTES, Visualizer
+from .relay import PixelFeed
+from .session import Session
+from .visuals import MODES, PALETTES
 
 
 def options(default_source, argv):
     parser = argparse.ArgumentParser(description="40x16 Mate-Light audio spectrum")
     parser.add_argument(
-        "--source", choices=("demo", "mic", "x32"), default=default_source
+        "--source", choices=("demo", "mic", "x32", "pixel"), default=default_source
     )
     parser.add_argument("--host", default="127.0.0.1", help="wall or simulator address")
     parser.add_argument("--port", type=int, default=1337)
@@ -45,7 +47,27 @@ def options(default_source, argv):
     parser.add_argument("--mixer", help="X32 hostname or IP")
     parser.add_argument("--mixer-port", type=int, default=10023)
     parser.add_argument("--listen-port", type=int, default=10042)
+    parser.add_argument(
+        "--control", type=int, metavar="PORT", help="start loopback web controls"
+    )
+    parser.add_argument(
+        "--allow-mic",
+        action="store_true",
+        help="allow switching to the microphone in web controls",
+    )
+    parser.add_argument(
+        "--pixel-port",
+        type=int,
+        help="listen on loopback for matelight-pixel fallback frames",
+    )
     args = parser.parse_args(argv)
+    if args.source == "pixel" and not args.pixel_port:
+        parser.error("--source pixel requires --pixel-port PORT")
+    if args.pixel_port is not None and args.pixel_port in (args.port, args.listen_port):
+        parser.error("pixel input must use a separate UDP port")
+    for port in (args.control, args.pixel_port):
+        if port is not None and not 1 <= port <= 65535:
+            parser.error("ports must be 1..65535")
     if not 0 <= args.calibrate <= 60:
         parser.error("calibration duration must be 0..60 seconds")
     if args.source == "x32" and not args.mixer and not args.list_devices:
@@ -59,39 +81,34 @@ def options(default_source, argv):
     return args
 
 
-def open_source(args):
-    if args.source == "x32":
-        return Mixer(args.mixer, args.mixer_port, args.listen_port)
-    if args.source == "mic":
-        device = args.device
-        if device and device.isdecimal():
-            device = int(device)
-        sd = sounddevice()
-        try:
-            return Microphone(device, args.rate, args.fft_size)
-        except sd.PortAudioError as exc:
-            raise RuntimeError(f"Cannot open microphone: {exc}") from exc
-    return Demo()
-
-
 def run(args):
     with ExitStack() as stack:
-        source = stack.enter_context(closing(open_source(args)))
+        session = stack.enter_context(closing(Session(args)))
+        pixels = (
+            stack.enter_context(closing(PixelFeed(args.pixel_port)))
+            if args.pixel_port
+            else None
+        )
         output = (
             None
             if args.dry_run
             else stack.enter_context(closing(Output(args.host, args.port)))
         )
+        panel = stack.enter_context(closing(Panel(args))) if args.control else None
         tick = time.monotonic()
-        visual = Visualizer(args)
         count = 0
         try:
             while args.frames is None or count < args.frames:
+                if panel:
+                    session.apply(panel.take())
                 now = time.monotonic()
-                bands = source.read(now)
-                frame = visual.frame(bands, now)
+                frame = session.tick(now, pixels.read(now) if pixels else None)
                 if output:
                     output.send(frame)
+                if panel:
+                    panel.publish(
+                        args, frame, session.status, session.error, session.visual.trim
+                    )
                 count += 1
                 tick += 1 / args.fps
                 delay = tick - time.monotonic()
@@ -100,6 +117,7 @@ def run(args):
                 else:
                     tick = time.monotonic()
         finally:
+            source = session.source
             if output:
                 output.send(BLACK)
             print(
