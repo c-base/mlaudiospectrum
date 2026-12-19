@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mate-Light · Spectrum</title>
+<style>
+  :root {color-scheme:dark; --ink:#f2f6f7; --muted:#a3b2bb; --mint:#8dffcf; --line:#30404a}
+  * {box-sizing:border-box}
+  body {margin:0; background:#0c1116; color:var(--ink); font:15px/1.45 system-ui,sans-serif}
+  main {width:min(920px,94%); margin:28px auto 48px}
+  header,.row,footer,.meter {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px}
+  h1 {display:flex; align-items:center; gap:12px; margin:0; font-size:clamp(20px,4vw,27px); letter-spacing:-.04em}
+  h1 span {font-weight:400; color:var(--muted)}
+  svg {color:var(--mint); width:28px}
+  #status {display:flex;align-items:center;gap:8px;font-size:14px}
+  #status:before {content:"";width:8px;height:8px;background:#ffbc77;border-radius:50%}
+  #status.live:before {background:var(--mint)}
+  .wall {margin:20px 0 12px; padding:2%; border-radius:16px; background:#05080b; border:1px solid var(--line)}
+  canvas {display:block;width:100%;aspect-ratio:5/2}
+  footer, .caption {color:var(--muted); font:12px/1.6 ui-monospace,monospace}
+  section {border-top:1px solid var(--line); padding-top:20px; margin-top:20px}
+  label,.label {display:block;font-weight:500; font-size:14px}
+  button,select {font:inherit; border:1px solid var(--line); border-radius:8px; background:#161f26; color:inherit; cursor:pointer; padding:10px 14px; min-height:44px}
+  select {width:100%;margin-top:7px}
+  button:hover,select:hover {border-color:var(--mint)}
+  button[aria-pressed=true] {color:#052d25; background:var(--mint);border-color:var(--mint); font-weight:600}
+  button:focus-visible,select:focus-visible,input:focus-visible {outline:3px solid #68adff;outline-offset:3px}
+  .modes {display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
+  .settings {display:grid;grid-template-columns:1fr 1fr;gap:20px 28px}
+  input {accent-color:var(--mint);cursor:pointer}
+  input[type=range] {width:100%;height:28px;margin:6px 0 0}
+  input[type=checkbox] {width:19px;height:19px;margin:0}
+  output {font:14px ui-monospace,monospace;color:var(--mint)}
+  .toggle {display:flex;align-items:center;gap:9px;min-height:44px;cursor:pointer}
+  #error {color:#ffb38f}
+  #error:empty {display:none}
+  @media(max-width:530px){.modes{grid-template-columns:1fr 1fr}.settings{gap:14px}.meter{gap:4px}main{margin-top:16px}}
+</style>
+<main>
+  <header>
+    <h1><svg viewBox="0 0 28 28" aria-hidden="true"><path stroke="currentColor" stroke-width="3.5" stroke-linecap="round" d="M3 11v6M10 3v22M17 7v14M24 12v4"/></svg>Mate-Light <span>Spectrum</span></h1>
+    <div id="status" role="status">Connecting</div>
+  </header>
+  <div class="wall"><canvas width="1000" height="400" aria-label="Live 40 by 16 wall preview"></canvas></div>
+  <footer><span id="destination">40 × 16 RGB</span><span id="trim"></span></footer>
+  <p id="error" role="alert"></p>
+  <section class="settings">
+    <label>Input<select id="source"></select></label>
+    <label>Palette<select id="palette"><option value="classic">Classic</option><option value="ocean">Ocean</option><option value="ember">Ember</option><option value="violet">Violet</option></select></label>
+  </section>
+  <section>
+    <div class="label">Visualization</div>
+    <div class="modes" role="group" aria-label="Visualization">
+      <button value="classic">Classic</button><button value="mirror">Mirror</button>
+      <button value="waterfall">Waterfall</button><button value="beat">Beat</button>
+    </div>
+  </section>
+  <section class="settings">
+    <label><span class="meter">Input gain <output for="gain" id="gainValue"></output></span><input id="gain" type="range" min="-60" max="60" step="0.5"></label>
+    <label><span class="meter">Noise floor <output for="floor" id="floorValue"></output></span><input id="floor" type="range" min="-128" max="-1" step="0.5"></label>
+    <label class="toggle"><input id="auto_gain" type="checkbox">Auto gain</label>
+    <label class="toggle"><input id="peaks" type="checkbox">Peak hold</label>
+  </section>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const ctx = document.querySelector('canvas').getContext('2d');
+  const buttons = document.querySelectorAll('button');
+  const sources = {demo:'Demo',mic:'Microphone',x32:'X32 mixer',pixel:'Pixel feed'};
+  const editing = new Set();
+  let pending = {}, saving = false, revision = 0;
+  function paint(encoded) {
+    const rgb = atob(encoded);
+    ctx.clearRect(0,0,1000,400);
+    for(let i=0;i<640;i++){
+      const r=rgb.charCodeAt(3*i), g=rgb.charCodeAt(3*i+1), b=rgb.charCodeAt(3*i+2);
+      ctx.fillStyle = r+g+b ? 'rgb('+[r,g,b].join(',')+')' : '#1a242c';
+      ctx.beginPath();
+      ctx.arc((i%40+.5)*25,(Math.floor(i/40)+.5)*25,10,0,2*Math.PI);
+      ctx.fill();
+    }
+  }
+  async function save(key,value) {
+    pending[key] = value;
+    revision++;
+    if (saving) return;
+    saving = true;
+    try {
+      while(Object.keys(pending).length){
+        const body = JSON.stringify(pending);
+        pending = {};
+        const result = await fetch('/settings',{method:'POST',headers:{'Content-Type':'application/json'},body});
+        if (!result.ok) throw Error('Setting rejected');
+      }
+    } catch (e) {el('error').textContent = e.message}
+    finally {saving = false}
+  }
+  for(const button of buttons) button.onclick=()=>save('mode',button.value);
+  for(const key of ['source','palette']) el(key).onchange=e=>save(key,e.target.value);
+  for(const key of ['peaks','auto_gain']) el(key).onchange=e=>save(key,e.target.checked);
+  for(const key of ['gain','floor']){
+    const slider=el(key);
+    slider.oninput=()=>{
+      editing.add(key);
+      el(key+'Value').value=slider.value+' dB';
+    };
+    slider.onchange=()=>{
+      editing.delete(key);
+      save(key,slider.valueAsNumber);
+    };
+  }
+  async function refresh(){
+    const current=revision;
+    try {
+      const response=await fetch('/state');
+      if(!response.ok) throw Error();
+      const state=await response.json();
+      paint(state.rgb);
+      el('status').textContent=state.status;
+      el('status').classList.toggle('live',['Live','Pixel feed'].includes(state.status));
+      el('destination').textContent='40 × 16 RGB · '+state.fps+' fps · '+(state.dry?'Preview only':'UDP output');
+      el('trim').textContent=state.auto_gain?'Auto trim '+state.trim+' dB':'Fixed gain';
+      el('error').textContent=state.error;
+      if(saving || current!==revision) return;
+      if(!el('source').options.length)
+        for(const key of state.sources) el('source').add(new Option(sources[key],key));
+      for(const key of ['source','palette']) el(key).value=state[key];
+      for(const key of ['peaks','auto_gain']) el(key).checked=state[key];
+      for(const key of ['gain','floor']){
+        if(editing.has(key)) continue;
+        el(key).value=state[key];
+        el(key+'Value').value=Number(state[key].toFixed(1))+' dB';
+      }
+      for(const button of buttons) button.setAttribute('aria-pressed',String(button.value===state.mode));
+    } catch {
+      el('status').textContent='Disconnected';
+      el('status').classList.remove('live');
+    } finally {setTimeout(refresh,document.hidden?1000:100)}
+  }
+  refresh();
+</script>
+</html>
