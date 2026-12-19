@@ -26,10 +26,15 @@ def levels(db, floor, gain):
     return np.clip((np.nan_to_num(db, nan=-np.inf) + gain - floor) / -floor, 0, 1)
 
 
-def render(values):
+def render(values, palette=CLASSIC, peaks=None):
     heights = np.rint(np.clip(values, 0, 1) * HEIGHT)
     lit = np.arange(HEIGHT, 0, -1)[:, None] <= heights
-    return (lit[:, :, None] * CLASSIC[:, None, :]).tobytes() + bytes(4)
+    rgb = lit[:, :, None] * palette[:, None, :]
+    if peaks is not None:
+        dots = np.rint(np.clip(peaks, 0, 1) * HEIGHT).astype(int)
+        columns = np.flatnonzero(dots > heights)
+        rgb[HEIGHT - dots[columns], columns] = 255
+    return rgb.tobytes() + bytes(4)
 
 
 class Output:
