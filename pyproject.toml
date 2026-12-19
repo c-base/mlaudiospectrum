@@ -1,0 +1,25 @@
+[project]
+name = "mlaudiospectrum"
+version = "0.3.0"
+description = "Microphone and X32 spectrum display for the 40 by 16 Mate-Light"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.23"]
+
+[project.optional-dependencies]
+mic = ["sounddevice>=0.4.6"]
+test = ["pytest>=7"]
+
+[project.scripts]
+mlaudiospectrum = "mlaudiospectrum.cli:main"
+
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
